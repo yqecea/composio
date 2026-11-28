@@ -329,23 +329,60 @@ def _alias_schema_properties(schema: t.Dict[str, t.Any]) -> t.Tuple[dict, dict]:
     return schema, aliases
 
 
+_COMPOSITE_KEYWORDS = ("anyOf", "oneOf", "allOf")
+
+
+def _iter_composite_branches(
+    property_schema: t.Dict[str, t.Any],
+) -> t.Iterator[t.Dict[str, t.Any]]:
+    """Yield object schemas nested behind ``anyOf``/``oneOf``/``allOf``.
+
+    Pydantic emits optional nested models as ``anyOf: [{...}, {"type": "null"}]``,
+    so most nested objects in generated tool schemas live inside composition
+    branches rather than directly on the property.
+    """
+    for composition_keyword in _COMPOSITE_KEYWORDS:
+        branches = property_schema.get(composition_keyword)
+        if not isinstance(branches, list):
+            continue
+        for branch in branches:
+            if isinstance(branch, dict):
+                yield branch
+
+
 def _alias_nested_object_schema(
     property_schema: t.Dict[str, t.Any],
 ) -> t.Tuple[dict, dict]:
-    if not isinstance(property_schema.get("properties"), dict):
-        return property_schema, {}
-    return _alias_schema_properties(property_schema)
+    aliases: t.Dict[str, t.Any] = {}
+    if isinstance(property_schema.get("properties"), dict):
+        property_schema, aliases = _alias_schema_properties(property_schema)
+    for branch in _iter_composite_branches(property_schema):
+        if not isinstance(branch.get("properties"), dict):
+            continue
+        _, branch_aliases = _alias_schema_properties(branch)
+        # Runtime values are plain dicts whichever branch they matched, so the
+        # merged alias map restores them through the same recursive path.
+        aliases.update(branch_aliases)
+    return property_schema, aliases
 
 
 def _alias_nested_array_schema(
     property_schema: t.Dict[str, t.Any],
 ) -> t.Tuple[dict, dict]:
+    aliases: t.Dict[str, t.Any] = {}
     items_schema = property_schema.get("items")
-    if not isinstance(items_schema, dict):
-        return property_schema, {}
-    aliased_items, aliases = _alias_schema_properties(items_schema)
-    if aliases:
-        property_schema["items"] = aliased_items
+    if isinstance(items_schema, dict):
+        aliased_items, aliases = _alias_schema_properties(items_schema)
+        if aliases:
+            property_schema["items"] = aliased_items
+    for branch in _iter_composite_branches(property_schema):
+        branch_items = branch.get("items")
+        if not isinstance(branch_items, dict):
+            continue
+        aliased_items, branch_aliases = _alias_schema_properties(branch_items)
+        if branch_aliases:
+            branch["items"] = aliased_items
+            aliases.update(branch_aliases)
     return property_schema, aliases
 
 

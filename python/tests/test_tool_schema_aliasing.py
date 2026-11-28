@@ -77,6 +77,62 @@ def test_alias_tool_input_schema_restores_nested_aliases_without_mutating_schema
     }
 
 
+def test_alias_tool_input_schema_aliases_properties_inside_composition_branches():
+    """Optional nested models sit behind anyOf in pydantic-generated schemas;
+    their unsafe property names must be aliased and restored the same way as
+    direct nested objects."""
+    schema = {
+        "type": "object",
+        "properties": {
+            "filter": {
+                "anyOf": [
+                    {
+                        "type": "object",
+                        "properties": {"$top": {"type": "integer"}},
+                        "required": ["$top"],
+                    },
+                    {"type": "null"},
+                ]
+            },
+            "tags": {
+                "anyOf": [
+                    {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {"from": {"type": "string"}},
+                            "required": ["from"],
+                        },
+                    },
+                    {"type": "null"},
+                ]
+            },
+        },
+        "required": ["filter"],
+    }
+    original = copy.deepcopy(schema)
+
+    aliases = alias_tool_input_schema(schema)
+
+    assert schema == original
+    object_branch = aliases.schema["properties"]["filter"]["anyOf"][0]
+    assert list(object_branch["properties"]) == ["param_top"]
+    assert object_branch["required"] == ["param_top"]
+    array_items = aliases.schema["properties"]["tags"]["anyOf"][0]["items"]
+    assert list(array_items["properties"]) == ["from_rs"]
+
+    arguments = {
+        "filter": {"param_top": 10},
+        "tags": [{"from_rs": "x"}],
+    }
+    assert aliases.restore_arguments(arguments) == {
+        "filter": {"$top": 10},
+        "tags": [{"from": "x"}],
+    }
+    null_arguments = {"filter": None, "tags": None}
+    assert aliases.restore_arguments(null_arguments) == {"filter": None, "tags": None}
+
+
 def test_alias_tool_input_schema_rejects_duplicate_aliases():
     schema = {
         "type": "object",
